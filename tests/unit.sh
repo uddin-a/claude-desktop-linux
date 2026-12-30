@@ -145,6 +145,56 @@ accepts "Fedora gets no firmware links" 'get_deb; make_stage; [ ! -e $WORK/stage
 rejects "generic install with missing libraries, before changing anything" "libfoo.so.1" "METHOD=generic GENERIC_DIR=$TMP/opt; missing_libs() { echo libfoo.so.1; }; get_deb; make_stage; install_generic"
 is "nothing was written by it" no "$([ -e "$TMP/opt" ] && echo yes || echo no)"
 
+echo "Launch options"
+mkdir -p "$TMP/home/.config"
+printf '#!/bin/sh\nprintf "[%%s]" "$@"\n' >"$TMP/fake-app"; chmod +x "$TMP/fake-app"
+sandbox "write_launcher $TMP/launcher $TMP/fake-app"
+started() { (cd / && env -u XDG_CONFIG_HOME HOME="$TMP/home" sh "$TMP/launcher" "$@"); }
+if command -v shellcheck >/dev/null; then
+  if out=$(shellcheck "$TMP/launcher"); then pass "launcher passes shellcheck"; else fail "launcher passes shellcheck" "$out"; fi
+fi
+is "no options file" '[claude://x?a=1&b=2][a b]' "$(started 'claude://x?a=1&b=2' 'a b')"
+printf '# comment --no\n  # indented --no\n--one --two=*\n\n--three\n' >"$TMP/home/.config/claude-desktop-flags.conf"
+is "options come first, comments and * are left alone" '[--one][--two=*][--three][a b]' "$(started 'a b')"
+: >"$TMP/home/.config/claude-desktop-flags.conf"
+is "an empty options file" '[x]' "$(started x)"
+accepts "the launcher replaces the link from the .deb" 'get_deb; make_stage; f=$WORK/stage/usr/bin/claude-desktop; [ ! -L $f ] && [ -x $f ] && grep -qx "exec /usr/lib/claude-desktop/claude-desktop \"\$@\"" $f'
+accepts "the /opt method starts the copy in /opt" 'METHOD=generic; get_deb; make_stage; grep -q "^exec /opt/claude-desktop/claude-desktop " $WORK/stage/usr/bin/claude-desktop'
+
+echo "Account check"
+account() { sandbox "id() { echo 1000; }; HOME=$TMP/user; unset XDG_CONFIG_HOME; check_leftovers; echo problems=\$PROBLEMS"; }
+has() { if [[ $3 == *"$2"* ]]; then pass "$1"; else fail "$1" "$3"; fi; }
+apps=$TMP/user/.local/share/applications; mkdir -p "$apps" "$TMP/user/.config"
+has "a new account without settings files" "problems=0" "$(account)"
+echo 'X-Claude-Generated=true' >"$apps/com.anthropic.Claude.desktop"
+has "the menu entry that Claude writes itself is fine" "problems=0" "$(account)"
+echo 'Exec=/old/claude' >"$apps/com.anthropic.Claude.desktop"
+has "an older launcher is reported" "older launcher overrides" "$(account)"
+echo 'x-scheme-handler/claude=other.desktop' >"$TMP/user/.config/mimeapps.list"
+has "sign-in links that open another program are reported" "open other.desktop" "$(account)"
+has "doctor reaches the end on a new account" "Updates" "$(sandbox "id() { echo 1000; }; HOME=$TMP/empty; unset XDG_CONFIG_HOME; installed_version() { :; }; cmd_doctor")"
+
+echo "Graphics check"
+graphics() { sandbox "id() { echo 1000; }; HOME=$TMP/home; unset XDG_CONFIG_HOME; graphics_cards() { printf '%s\n' '$TMP/card-a amdgpu' '$TMP/card-b nvidia'; }; crashed_card() { :; }; $1; check_graphics; echo problems=\$PROBLEMS"; }
+has "nothing to report" "problems=0" "$(graphics :)"
+mkdir -p "$TMP/home/.config/Claude" "$TMP/home/.config/autostart"
+echo '{ "isHardwareAccelerationAutoDisabled": true }' >"$TMP/home/.config/Claude/claude_desktop_config.json"
+out=$(graphics :)
+has "crashes are a problem" "problems=1" "$out"
+has "both cards are listed when the bad one is unknown" "card-a   (use the amdgpu card)
+             --render-node-override=$TMP/card-b   (use the nvidia card)" "$out"
+ln -s renderD128 "$TMP/card-a"; ln -s renderD129 "$TMP/card-b"
+out=$(graphics "crashed_card() { echo $TMP/renderD128; }")
+has "the card that crashed is left out, and named" "The amdgpu card is not listed" "$out"
+has "the other card is still suggested" "(use the nvidia card)" "$out"
+if [[ $out == *"(use the amdgpu card)"* ]]; then fail "the bad card is not suggested" "$out"; else pass "the bad card is not suggested"; fi
+is "reading the card from a crash record" /dev/dri/renderD128 "$(sandbox "journalctl() { echo '/x --type=renderer'; echo '/x --type=gpu-process --a --render-node-override=/dev/dri/renderD128 --b'; }; crashed_card")"
+is "no crash records" "" "$(sandbox 'journalctl() { return 1; }; crashed_card')"
+echo '--ozone-platform=x11' >"$TMP/home/.config/claude-desktop-flags.conf"
+has "with an option set, it says how to turn acceleration on" "uncheck Disable Hardware Acceleration" "$(graphics :)"
+echo 'Exec="/usr/lib/claude-desktop/claude-desktop" --startup' >"$TMP/home/.config/autostart/claude-desktop.desktop"
+has "a login entry that skips the options" "starting at login ignores" "$(graphics :)"
+
 echo "Detecting the distribution"
 while IFS='|' read -r ids want; do is "$ids" "$want" "$(sandbox "os '$ids'" | tail -n1)"; done <<'LIST'
 fedora|dnf
@@ -180,7 +230,7 @@ cli "command that takes no argument" "takes no argument" status 1.0
 echo "Building an rpm"
 if command -v rpmbuild >/dev/null && command -v rpm2cpio >/dev/null; then
   accepts "build" "get_deb; build_package; cp \$WORK/out/*.rpm $TMP/"
-  rpm=$TMP/claude-desktop-1.10.0-1.x86_64.rpm
+  rpm=$TMP/claude-desktop-1.10.0-$(sed -n "s/^readonly PKGREL=\([0-9]*\).*/\1/p" "$SCRIPT").x86_64.rpm
   is "sandbox helper is setuid root" "-rwsr-xr-x root root" "$(rpm -qp --qf '[%{FILEMODES:perms} %{FILEUSERNAME} %{FILEGROUPNAME} %{FILENAMES}\n]' "$rpm" 2>/dev/null | awk '/chrome-sandbox/{print $1,$2,$3}')"
   is "does not claim shared folders" "" "$(rpm -qpl "$rpm" | grep -xE '/usr(/bin|/lib|/share|/share/applications)?')"
   EXTRA='usr/lib/claude-desktop/a%b' make_deb "$TMP/odd.deb" 1.0 amd64 cat ''

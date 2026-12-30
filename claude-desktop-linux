@@ -13,9 +13,9 @@ export LC_ALL=C
 umask 022
 
 readonly PROG=claude-desktop-linux
-readonly TOOL_VERSION=1.1.0
+readonly TOOL_VERSION=1.2.0
 readonly PKG=claude-desktop
-readonly PKGREL=1   # bump when the packaging below changes, to force a rebuild
+readonly PKGREL=2   # bump when the packaging below changes, to force a rebuild
 readonly BASE_URL=https://downloads.claude.ai/claude-desktop/apt/stable
 readonly APP=usr/lib/claude-desktop
 readonly STATE=/var/lib/$PROG
@@ -25,6 +25,7 @@ readonly SELF_DEST=/usr/local/bin/$PROG
 readonly UNIT_DIR=/etc/systemd/system
 readonly GENERIC_DIR=/opt/claude-desktop
 readonly KEEP_BUILDS=2
+readonly FLAGS_FILE=claude-desktop-flags.conf   # in ~/.config
 # Where distributions keep the certificates that curl needs for https.
 readonly CA_FILES='/etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt
   /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem /etc/ssl/ca-bundle.pem /var/lib/ca-certificates/ca-bundle.pem'
@@ -343,10 +344,30 @@ deb_member() {
   die "$deb has no $want member"
 }
 
+# Writes the claude-desktop command to $1. It starts $2 with the user's options,
+# the way Arch's chromium-flags.conf does. The .deb has a plain link here.
+write_launcher() {
+  mkdir -p "$(dirname "$1")"
+  rm -f "$1"
+  cat >"$1" <<EOF
+#!/bin/sh
+# Installed by $PROG. Launch options go in ~/.config/$FLAGS_FILE,
+# separated by spaces or new lines. Lines that start with # are ignored.
+flags_file=\${XDG_CONFIG_HOME:-\$HOME/.config}/$FLAGS_FILE
+if [ -r "\$flags_file" ]; then
+  set -f   # split into words, but do not expand * and ?
+  # shellcheck disable=SC2046
+  set -- \$(sed 's/^[[:space:]]*#.*//' "\$flags_file") "\$@"
+fi
+exec $2 "\$@"
+EOF
+  chmod 0755 "$1"
+}
+
 # Unpacks $DEB into $WORK/stage and applies what the .deb's postinst would do,
 # but as ordinary files so that the package manager owns them.
 make_stage() {
-  local s=$WORK/stage res f bin=/usr/bin/claude-desktop
+  local s=$WORK/stage res f bin=/usr/bin/claude-desktop app=/$APP
   msg "Unpacking $VERSION"
   mkdir "$s"
   deb_member "$DEB" data.tar | tar -x -p --no-same-owner -C "$s"
@@ -357,7 +378,8 @@ make_stage() {
   rm -rf "$s/usr/share/lintian"
 
   # An absolute path keeps a stale claude-desktop earlier in PATH from winning.
-  [ "$METHOD" != generic ] || bin=/usr/local/bin/claude-desktop
+  if [ "$METHOD" = generic ]; then bin=/usr/local/bin/claude-desktop app=$GENERIC_DIR; fi
+  write_launcher "$s/usr/bin/claude-desktop" "$app/claude-desktop"
   sed -i "s|^Exec=claude-desktop|Exec=$bin|" "$s"/usr/share/applications/*.desktop
 
   if [ -f "$res/linux-mime/com.anthropic.Claude.xml" ]; then
@@ -538,7 +560,7 @@ sync_repo() {
 }
 is_synced() {
   case "$METHOD" in
-    generic) [ "$(installed_version)" = "$VERSION" ] ;;
+    generic) [ "$(installed_build)" = "$VERSION-$PKGREL" ] ;;
     *)       [ -e "$REPO/$(artifact_name)" ] && [ "$(cat "$STATE/current" 2>/dev/null)" = "$(artifact_name)" ] ;;
   esac
 }
@@ -604,6 +626,15 @@ installed_version() {
   esac
 }
 
+# Like installed_version, but with the packaging revision.
+installed_build() {
+  case "$METHOD" in
+    dnf|zypper) if rpm -q --quiet $PKG; then rpm -q --qf '%{VERSION}-%{RELEASE}' $PKG; fi ;;
+    pacman)     { pacman -Q $PKG 2>/dev/null || true; } | sed 's/.* //' ;;
+    generic)    cat "$STATE/generic-build" 2>/dev/null || true ;;
+  esac
+}
+
 # --- generic install ---------------------------------------------------------
 
 refresh_desktop_caches() {
@@ -635,19 +666,22 @@ Install the packages that provide them, then run this again. Nothing was changed
     install -D -m 0644 "$s/usr/share/${f#/usr/local/share/}" "$f"
   done <"$WORK/manifest"
   mkdir -p /usr/local/bin
-  ln -sfn "$GENERIC_DIR/claude-desktop" /usr/local/bin/claude-desktop
+  rm -f /usr/local/bin/claude-desktop
+  install -m 0755 "$s/usr/bin/claude-desktop" /usr/local/bin/claude-desktop
   if [ -f "$STATE/manifest" ]; then
     { grep -vxFf "$WORK/manifest" "$STATE/manifest" || true; } | while IFS= read -r f; do rm -f -- "$f"; done
   fi
   cp "$WORK/manifest" "$STATE/manifest"
   echo "$VERSION" >"$STATE/generic-version"
+  echo "$VERSION-$PKGREL" >"$STATE/generic-build"
   refresh_desktop_caches
 }
 
 remove_generic() {
   local f
   if [ -f "$STATE/manifest" ]; then while IFS= read -r f; do rm -f -- "$f"; done <"$STATE/manifest"; fi
-  if [ "$(readlink /usr/local/bin/claude-desktop)" = "$GENERIC_DIR/claude-desktop" ]; then rm -f /usr/local/bin/claude-desktop; fi
+  if [ "$(readlink /usr/local/bin/claude-desktop)" = "$GENERIC_DIR/claude-desktop" ] ||
+     grep -qs "^exec $GENERIC_DIR/" /usr/local/bin/claude-desktop; then rm -f /usr/local/bin/claude-desktop; fi
   rm -rf -- "$GENERIC_DIR"
   refresh_desktop_caches
 }
@@ -750,15 +784,73 @@ check_leftovers() {
   for f in "$HOME/.local/bin/claude-desktop" "$HOME/bin/claude-desktop" \
            "$HOME/.local/share/applications/claude-desktop.desktop" \
            "$HOME/.local/share/applications/com.anthropic.Claude.desktop"; do
+    # The app writes its own menu entry there, with extra shortcuts.
+    if grep -qsx 'X-Claude-Generated=true' "$f"; then continue; fi
     if [ -e "$f" ] || [ -L "$f" ]; then found+=("$f"); fi
   done
   if [ ${#found[@]} -eq 0 ]; then good "no older launcher in your home folder"
   else bad "an older launcher overrides this one. If you no longer need it: rm$(printf ' %q' "${found[@]}")"; fi
-  handler=$(sed -n 's|^x-scheme-handler/claude=\([^;]*\).*|\1|p' "${XDG_CONFIG_HOME:-$HOME/.config}/mimeapps.list" 2>/dev/null | head -n1)
+  handler=$(sed -n 's|^x-scheme-handler/claude=\([^;]*\).*|\1|p' "${XDG_CONFIG_HOME:-$HOME/.config}/mimeapps.list" 2>/dev/null | head -n1) || true
   case "$handler" in
     ''|com.anthropic.Claude.desktop) good "claude:// links, used for sign-in" ;;
     *) bad "claude:// links, used for sign-in, open $handler. Fix: xdg-mime default com.anthropic.Claude.desktop x-scheme-handler/claude" ;;
   esac
+}
+
+# The app turns hardware acceleration off by itself when its graphics process
+# keeps crashing, for example with some combinations of two graphics cards.
+check_graphics() {
+  local config=${XDG_CONFIG_HOME:-$HOME/.config} flags='' autostart node name crashed skipped=''
+  if [ "$(id -u)" -eq 0 ] || [ "$METHOD" = apt ]; then return 0; fi
+  head_ "Graphics"
+  if [ -r "$config/$FLAGS_FILE" ]; then
+    flags=$(sed 's/^[[:space:]]*#.*//' "$config/$FLAGS_FILE" | xargs)
+    [ -z "$flags" ] || good "launch options in use: $flags"
+    # The app's own 'start at login' entry does not use the claude-desktop command.
+    autostart=$config/autostart/claude-desktop.desktop
+    if [ -n "$flags" ] && grep -qsE "^Exec=\"?(/$APP|$GENERIC_DIR)/" "$autostart"; then
+      bad "starting at login ignores your launch options. Fix: sed -i 's|^Exec=.*|Exec=claude-desktop --startup|' $(printf %q "$autostart")"
+    fi
+  fi
+  if ! grep -qsE '"isHardwareAccelerationAutoDisabled": *true' "$config/Claude/claude_desktop_config.json"; then
+    good "no graphics crashes recorded"
+    return
+  fi
+  if [[ $flags == *--ozone-platform=* || $flags == *--render-node-override=* ]]; then
+    note "hardware acceleration is still off after earlier crashes. To try it with your launch options: Help > Troubleshooting > uncheck Disable Hardware Acceleration"
+    return
+  fi
+  bad "Claude turned off hardware acceleration because its graphics process kept crashing."
+  echo "           It still works, but less smoothly. To fix it, put ONE of these lines in ~/.config/$FLAGS_FILE,"
+  echo "           restart Claude, and uncheck Help > Troubleshooting > Disable Hardware Acceleration:"
+  crashed=$(crashed_card)
+  while read -r node name; do
+    [ -n "$node" ] || continue
+    if [ -n "$crashed" ] && [ "$(readlink -f "$node")" = "$(readlink -f "$crashed")" ]; then skipped=$name; continue; fi
+    echo "             --render-node-override=$node   (use the $name card)"
+  done < <(graphics_cards)
+  echo "             --ozone-platform=x11   (use X11 instead of Wayland)"
+  [ -z "$skipped" ] || echo "           The $skipped card is not listed because that is where Claude crashed."
+}
+
+# Prints the card that Claude's graphics process last crashed on, if known. Only
+# since the last restart, because the numbers in these names can change.
+crashed_card() {
+  journalctl -q -b --no-pager -r -n 20 -o cat --output-fields=COREDUMP_CMDLINE \
+    COREDUMP_EXE="/$APP/claude-desktop" + COREDUMP_EXE="$GENERIC_DIR/claude-desktop" 2>/dev/null |
+    sed -n 's/.*--type=gpu-process.*--render-node-override=\([^ ]*\).*/\1/p' | sed -n 1p || true
+}
+
+# Prints "device driver" for each card if there are several. The names under
+# by-path stay the same after a restart; renderD128 and so on may not.
+graphics_cards() {
+  local link found=() driver
+  for link in /dev/dri/by-path/*-render; do
+    [ -e "$link" ] || continue
+    driver=$(readlink "/sys/class/drm/$(basename "$(readlink -f "$link")")/device/driver") || continue
+    found+=("$link $(basename "$driver")")
+  done
+  if [ ${#found[@]} -gt 1 ]; then printf '%s\n' "${found[@]}"; fi
 }
 
 check_session() {
@@ -833,6 +925,7 @@ cmd_doctor() {
   check_app
   check_leftovers
   check_session
+  check_graphics
   check_optional
   check_updates
   if [ "$PROBLEMS" -gt 0 ]; then
@@ -913,7 +1006,7 @@ cmd_update() {
   make_work
   set_pin
   sync_repo
-  [ "$(installed_version)" = "$VERSION" ] || pm_install
+  [ "$(installed_build)" = "$VERSION-$PKGREL" ] || pm_install
 }
 
 cmd_sync() {

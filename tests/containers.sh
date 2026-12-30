@@ -19,7 +19,7 @@ check() { if eval "$2"; then echo "PASS $1 (${SECONDS}s)"; else echo "FAIL $1 ($
 version() {
   case "$method" in
     dnf|zypper) rpm -q --qf '%{VERSION}' claude-desktop ;;
-    pacman) pacman -Q claude-desktop | sed 's/.* //; s/-1$//' ;;
+    pacman) pacman -Q claude-desktop | sed 's/.* //; s/-[0-9]*$//' ;;
     apt) dpkg-query -W -f='${Version}' claude-desktop ;;
     generic) cat /var/lib/$PROG/generic-version ;;
   esac
@@ -95,6 +95,9 @@ launch() {
   /project/$PROG install -y "/cache/$1.deb" >/tmp/install.log 2>&1 || tail /tmp/install.log
   dnf -y -q install xorg-x11-server-Xvfb dbus-daemon procps-ng xdotool >/dev/null 2>&1
   useradd -m tester
+  # Harmless, and easy to recognise in the process list.
+  install -D -o tester -g tester <(echo '--force-device-scale-factor=1.25') /home/tester/.config/claude-desktop-flags.conf
+  chown tester: /home/tester/.config
   cat >/tmp/launch.sh <<'IN'
 export DISPLAY=:9 HOME=/home/tester XDG_RUNTIME_DIR=/tmp/run; mkdir -m 700 /tmp/run
 Xvfb :9 -screen 0 1280x800x24 >/dev/null 2>&1 & sleep 2
@@ -105,6 +108,7 @@ IN
   runuser -u tester -- dbus-run-session bash /tmp/launch.sh >/dev/null 2>&1
   check "a Claude window is open" "[ -s /tmp/window ]"
   check "its page is running" "grep -q -- --type=renderer /tmp/processes"
+  check "launch options are used" "grep -q -- 'claude-desktop --force-device-scale-factor=1.25' /tmp/processes"
   check "Chromium's sandbox is on" "! grep -q -- '--no-sandbox' /tmp/processes"
 }
 

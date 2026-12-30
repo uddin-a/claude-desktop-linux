@@ -19,6 +19,7 @@ distribution, on your own machine.
 - [Commands](#commands)
 - [Updates and versions](#updates-and-versions)
 - [Requirements](#requirements)
+- [Launch options](#launch-options)
 - [Cowork](#cowork)
 - [Troubleshooting](#troubleshooting)
 - [How it works](#how-it-works)
@@ -30,7 +31,7 @@ distribution, on your own machine.
 Download the script and run it:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/uddin-a/claude-desktop-linux/main/claude-desktop-linux && bash claude-desktop-linux install
+curl -fsSLO https://github.com/uddin-a/claude-desktop-linux/releases/latest/download/claude-desktop-linux && bash claude-desktop-linux install
 ```
 
 To read the script first, run the part before `&&`, open the file, then run the
@@ -125,6 +126,20 @@ anything.
 After an install, the script runs `doctor` and shows anything that needs your
 attention. Building needs about 2 GB of free disk space.
 
+## Launch options
+
+Put options for the app in `~/.config/claude-desktop-flags.conf`, separated by
+spaces or new lines. Lines that start with `#` are ignored. They are kept when
+Claude is updated and apply the next time it starts.
+
+```bash
+# Use X11 instead of Wayland
+echo '--ozone-platform=x11' > ~/.config/claude-desktop-flags.conf
+```
+
+On Debian and Ubuntu the official package is installed as it is, so this file has
+no effect there.
+
 ## Cowork
 
 Cowork runs tasks in a virtual machine. It needs:
@@ -146,6 +161,7 @@ Start with `claude-desktop-linux doctor`.
 | `claude-desktop` starts something else, or nothing | An older launcher in your home folder takes precedence. `doctor` shows which files to remove. |
 | The browser does not return to the app after sign-in | `claude://` links open another program. `doctor` shows the command to fix it. |
 | You have to sign in at every start | No keyring is available. Install GNOME Keyring, or use KWallet on KDE. If KDE has both, remove `gnome-keyring`. |
+| "Graphics problems detected" | The app's graphics process crashed, which can happen with two graphics cards. `doctor` shows the [launch options](#launch-options) that can fix it. |
 | No tray icon on GNOME | Install the AppIndicator extension. |
 | Updates do not arrive | Run `claude-desktop-linux status`, then `journalctl -u claude-desktop-linux`. |
 | `not signed by Anthropic's key` | Nothing was installed. Try again later; if it continues, see [Security](#security). |
@@ -170,6 +186,7 @@ Your settings stay in `~/.config/Claude`. Delete that folder to remove them too.
 The app's files are not modified. Around them, the script makes these changes:
 
 - The menu entry uses the full path of the app, so an old copy cannot take over.
+- The `claude-desktop` command is a small script that adds your launch options.
 - File types, GNOME search and the `ccd` command are part of the package. On
   Debian, an install script sets them up; that script is not run here.
 - On openSUSE and Arch, links are added where Cowork expects its firmware.
@@ -233,3 +250,10 @@ app on Fedora to check that its window opens. It keeps two releases (about
 When you change how the package is built, increase `PKGREL` in the script so that
 the same Claude version is built again. Then run `install` again, because the
 timer uses the copy in `/usr/local/bin`.
+
+The quick start downloads the script from the latest release, not from `main`. To
+publish a new version, increase `TOOL_VERSION`, push, and attach the script:
+
+```bash
+gh release create v1.2.0 claude-desktop-linux
+```
