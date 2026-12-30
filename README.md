@@ -27,11 +27,15 @@ distribution, on your own machine.
 
 ## Quick start
 
+Download the script and run it:
+
 ```bash
-git clone https://github.com/uddin-a/claude-desktop-linux.git
-cd claude-desktop-linux
-./claude-desktop-linux install
+curl -fsSLO https://raw.githubusercontent.com/uddin-a/claude-desktop-linux/main/claude-desktop-linux && bash claude-desktop-linux install
 ```
+
+To read the script first, run the part before `&&`, open the file, then run the
+rest. Piping it straight into a shell (`curl ... | sh`) does not work: the script
+has to be a file, because it copies itself to your system for updates.
 
 The script asks for your password when it needs administrator rights. When it is
 done, open **Claude** from your app menu and sign in.
@@ -39,7 +43,7 @@ done, open **Claude** from your app menu and sign in.
 If you already downloaded the `.deb`, use that file instead of downloading again:
 
 ```bash
-./claude-desktop-linux install claude-desktop_*.deb
+bash claude-desktop-linux install claude-desktop_*.deb
 ```
 
 The install also puts the script in `/usr/local/bin`, so afterwards you can run
@@ -210,6 +214,8 @@ has no special privileges.
 ## Development
 
 ```bash
+git clone https://github.com/uddin-a/claude-desktop-linux.git
+cd claude-desktop-linux
 tests/unit.sh             # seconds; no root, network or changes to your system
 tests/unit.sh --online    # also check that Anthropic still uses the same key
 tests/containers.sh       # minutes; full install, upgrade and removal in podman
