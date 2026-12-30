@@ -25,6 +25,7 @@ distribution, on your own machine.
 - [How it works](#how-it-works)
 - [Security](#security)
 - [Development](#development)
+- [License](#license)
 
 ## Quick start
 
@@ -257,3 +258,9 @@ publish a new version, increase `TOOL_VERSION`, push, and attach the script:
 ```bash
 gh release create v1.2.0 claude-desktop-linux
 ```
+
+## License
+
+[MIT](LICENSE), for the script, its tests and this README. It does not cover
+Claude Desktop, which is Anthropic's software with its own terms and is not
+included here.
