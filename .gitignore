@@ -1,0 +1,4 @@
+# Packages: downloaded from Anthropic or built locally, never published here
+*.deb
+*.rpm
+*.pkg.tar.zst
